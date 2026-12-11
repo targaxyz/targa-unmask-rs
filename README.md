@@ -343,7 +343,7 @@ assert_eq!(contains("fr33 covid19", ["free", "covid19"]), ["free", "covid19"]);
 ### Same answers as the Python package
 
 This crate is a port of the Python package
-[targa-unmask](https://github.com/targaxyz/targa-unmask) 0.1.1, and
+[targa-unmask](https://github.com/targaxyz/targa-unmask-py) 0.1.1, and
 `unmask`, `contains` and `tricks` give the same answers with the original
 options: the tests replay the answers recorded from Python
 (`tests/vectors.json`). Positions, findings and the five newer options were
