@@ -21,9 +21,32 @@
 //! assert!(tricks(msg).into_iter().eq([Trick::Styled, Trick::Spaced, Trick::MixedScript]));
 //! ```
 //!
-//! This is the Rust port of the Python package `targa-unmask`; both give the
-//! same answers. Every function runs in time linear in the length of the text
-//! (for [`contains`], times the length of each word) and never panics.
+//! [`unmask_mapped`] returns the same text with a map back to the original,
+//! so a match in the unmasked text can be reported where the person wrote
+//! it, and [`findings`] lists each disguised word with its place, a
+//! confidence and the reasons:
+//!
+//! ```
+//! use targa_unmask::{findings, unmask_mapped, Confidence, Options};
+//!
+//! let original = "Сlaim your f-r-e-e coins";
+//! let unmasked = unmask_mapped(original, &Options::default());
+//! let at = unmasked.text.find("free").unwrap();
+//! assert_eq!(unmasked.original_span(at..at + 4).slice(original), Some("f-r-e-e"));
+//!
+//! let found = findings(original);
+//! assert_eq!((found[0].label.as_str(), found[0].value.as_str()), ("mixed_script", "claim"));
+//! assert_eq!(found[0].confidence, Confidence::High);
+//! assert_eq!(found[1].span.unwrap().slice(original), Some("f-r-e-e"));
+//! ```
+//!
+//! This is the Rust port of the Python package `targa-unmask`; [`unmask`],
+//! [`contains`] and [`tricks`] give the same answers as it does. Every
+//! function runs in time linear in the length of the text (for [`contains`],
+//! times the length of each word) and never panics.
+//!
+//! The `serde` feature adds `Serialize` and `Deserialize` to [`Finding`] and
+//! the types inside it.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -32,9 +55,26 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 mod chars;
+mod findings;
+mod mapped;
 mod matcher;
+mod positions;
 mod steps;
 mod tables;
+
+pub use positions::Unmasked;
+/// The result type shared by the Targa tools, re-exported: a [`Finding`] is
+/// what it is ([`Kind`], label, value), where it is ([`Span`]), how sure the
+/// tool is ([`Confidence`]) and why ([`Reason`]).
+///
+/// ```
+/// use targa_unmask::{findings, targa_finding, Confidence, Kind};
+///
+/// let found: Vec<targa_finding::Finding> = findings("fr\u{435}e");
+/// assert_eq!(found[0].kind, Kind::Disguise);
+/// assert_eq!(found[0].confidence, Confidence::High);
+/// ```
+pub use targa_finding::{self, Confidence, Finding, Kind, Reason, Span};
 
 /// Unicode version of the bundled script and confusables data.
 ///
@@ -45,13 +85,17 @@ pub const UNICODE_VERSION: &str = tables::UNICODE_VERSION;
 
 /// What [`unmask`] does beyond its fixed steps.
 ///
-/// The default reads leetspeak as written, drops accents and lower-cases:
+/// The default reads leetspeak as written, drops accents and lower-cases.
+/// The switches added in 0.2 (`split_letters`, `tags`, `emoji_letters`,
+/// `leet_in_context`, `strike_through`) are off by default, so `unmask` gives the answers it
+/// always gave; [`Options::thorough`] turns them all on and is what
+/// [`findings`] uses.
 ///
 /// ```
 /// use targa_unmask::{unmask, Options};
 ///
 /// let options = Options::default();
-/// assert_eq!(options, Options { leet: false, accents: true, lower: true });
+/// assert_eq!(options, Options { leet: false, accents: true, lower: true, ..Options::new() });
 /// assert_eq!(unmask("Fr33 Café", &options), "fr33 cafe");
 ///
 /// let options = Options::new().leet(true).accents(false).lower(false);
@@ -72,6 +116,60 @@ pub struct Options {
     /// folding of mixed alphabets, which works on lower-case letters, is
     /// skipped.
     pub lower: bool,
+    /// Join letters split by any mix of separators, with care for ordinary
+    /// text. Off by default.
+    ///
+    /// Without it, three or more single characters with the same separator
+    /// between them are joined: "f r e e", "f.r.e.e", but also "a b c" and
+    /// "U.S.A". With it the rule is:
+    ///
+    /// - **Four or more** single letters or digits, at least half of them
+    ///   letters, are joined: "f r e e", "f.r.e.e", "f-r-e-e", "f_r_e_e",
+    ///   one letter on each line. Three are left alone: "a b c", "и я в".
+    /// - The separators (one to three characters between two letters) may
+    ///   differ, "f.r-e_e", as long as they are of one kind: all whitespace,
+    ///   all punctuation, or punctuation with whitespace ("f - r - e - e").
+    ///   A wider stretch of whitespace, or a space after dotted letters,
+    ///   starts a new word: "f r e e   c o i n s" is "free coins".
+    /// - Left alone: consecutive letters of the alphabet ("a b c d"), one
+    ///   letter repeated ("b-b-b-b"), Latin, Greek or Cyrillic letters with
+    ///   no vowel among them ("M T W T F"), up to four letters with a dot
+    ///   after each or in capitals with dots between ("a.s.a.p.", "U.S.A.",
+    ///   "N.A.S.A", "J. R. R. Tolkien"), operators that change from gap to
+    ///   gap ("a*x+b*y"), and a letter next to an apostrophe.
+    pub split_letters: bool,
+    /// Decode Unicode tag characters (U+E0020 to U+E007E), invisible copies
+    /// of ASCII used to smuggle hidden text, instead of dropping them. The
+    /// hidden text is kept apart from the words around it by spaces. The tags
+    /// of a subdivision flag (England, Scotland, Wales) are left alone. Off by
+    /// default.
+    pub tags: bool,
+    /// Read more emoji and enclosed characters as letters. Off by default.
+    ///
+    /// A single regional-indicator letter becomes its letter (so "🇫 🇷 🇪 🇪"
+    /// can be joined), and a run of them is left alone only when it shows as
+    /// flags; squared words become words (🆓 is "free", 🆗 is "ok"); circled
+    /// digits without a plain form in Unicode become digits (❶ is "1"); and
+    /// ⭕, ❌, 💲, © and ® between two letters become "o", "x", "s", "c", "r".
+    pub emoji_letters: bool,
+    /// Read leetspeak only where the context shows it. Off by default; if
+    /// [`leet`](Self::leet) is also on, `leet` wins.
+    ///
+    /// A word is read as leetspeak when a digit or symbol stands between two
+    /// of its letters ("b1tc0in", "pa$$word") or it ends in a doubled "3",
+    /// "0" or "€" ("fr33"); then all its stand-ins are read. Everything else
+    /// stays as written: plain numbers, prices, dates and versions ("v1.2.3",
+    /// "5pm", "1st", "100k"), words that end in a number ("covid19", "mp3",
+    /// "web3"), numbers of three or more digits or with a digit that stands
+    /// for no letter ("rtx4090ti", "h264"), hexadecimal ("c0ffee"), words in
+    /// mixed case ("Web3Auth"), links and e-mail addresses, and a short list
+    /// of everyday names ("w3c", "i18n", "h1n1").
+    pub leet_in_context: bool,
+    /// Drop a strike-through or other overlay mark (U+0334 to U+0338) on
+    /// letters of every script, not only on Latin ones: "б̶о̶н̶у̶с̶" becomes
+    /// "бонус". No spelling uses these marks. Off by default, and without
+    /// effect when [`accents`](Self::accents) is off.
+    pub strike_through: bool,
 }
 
 impl Options {
@@ -88,7 +186,36 @@ impl Options {
             leet: false,
             accents: true,
             lower: true,
+            split_letters: false,
+            tags: false,
+            emoji_letters: false,
+            leet_in_context: false,
+            strike_through: false,
         }
+    }
+
+    /// The defaults plus every switch that widens coverage:
+    /// [`split_letters`](Self::split_letters), [`tags`](Self::tags),
+    /// [`emoji_letters`](Self::emoji_letters),
+    /// [`leet_in_context`](Self::leet_in_context) and
+    /// [`strike_through`](Self::strike_through). This is what [`findings`]
+    /// uses.
+    ///
+    /// ```
+    /// use targa_unmask::{unmask, Options};
+    ///
+    /// let msg = "f_r-e.e b1tc0in 🆓 on v1.2.3, a b c";
+    /// assert_eq!(unmask(msg, &Options::new()), "f_r-e.e b1tc0in 🆓 on v1.2.3, abc");
+    /// assert_eq!(unmask(msg, &Options::thorough()), "free bitcoin free on v1.2.3, a b c");
+    /// ```
+    #[must_use]
+    pub const fn thorough() -> Self {
+        Self::new()
+            .split_letters(true)
+            .tags(true)
+            .emoji_letters(true)
+            .leet_in_context(true)
+            .strike_through(true)
     }
 
     /// Set [`leet`](Self::leet): read digits and symbols inside words as letters.
@@ -131,6 +258,119 @@ impl Options {
     pub const fn lower(mut self, lower: bool) -> Self {
         self.lower = lower;
         self
+    }
+
+    /// Set [`split_letters`](Self::split_letters): join letters split by any
+    /// mix of separators, but not lists, initials or abbreviations.
+    ///
+    /// ```
+    /// use targa_unmask::{unmask, Options};
+    ///
+    /// let wide = Options::new().split_letters(true);
+    /// assert_eq!(unmask("f.r-e_e", &Options::new()), "f.r-e_e");
+    /// assert_eq!(unmask("f.r-e_e", &wide), "free");
+    /// assert_eq!(unmask("f\nr\ne\ne", &wide), "free");
+    ///
+    /// // Lists, initials, abbreviations and one-letter words stay apart.
+    /// assert_eq!(unmask("a b c", &Options::new()), "abc");
+    /// assert_eq!(unmask("a b c", &wide), "a b c");
+    /// assert_eq!(unmask("J. R. R. Tolkien, U.S.A.", &wide), "j. r. r. tolkien, u.s.a.");
+    /// assert_eq!(unmask("и я в кино", &wide), "и я в кино");
+    /// ```
+    #[must_use]
+    pub const fn split_letters(mut self, split_letters: bool) -> Self {
+        self.split_letters = split_letters;
+        self
+    }
+
+    /// Set [`tags`](Self::tags): decode hidden text written in Unicode tag
+    /// characters.
+    ///
+    /// ```
+    /// use targa_unmask::{unmask, Options};
+    ///
+    /// // "hi" followed by "free" in invisible tag characters.
+    /// let msg = "hi\u{E0066}\u{E0072}\u{E0065}\u{E0065}";
+    /// assert_eq!(unmask(msg, &Options::new()), "hi");
+    /// assert_eq!(unmask(msg, &Options::new().tags(true)), "hi free");
+    ///
+    /// // The flag of England is made of tag characters too, and stays a flag.
+    /// let england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    /// assert_eq!(unmask(england, &Options::new().tags(true)), "\u{1F3F4}");
+    /// ```
+    #[must_use]
+    pub const fn tags(mut self, tags: bool) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Set [`emoji_letters`](Self::emoji_letters): read more emoji and
+    /// enclosed characters as letters.
+    ///
+    /// ```
+    /// use targa_unmask::{unmask, Options};
+    ///
+    /// let emoji = Options::new().emoji_letters(true);
+    /// assert_eq!(unmask("🆓 ❶ s❌x", &Options::new()), "🆓 ❶ s❌x");
+    /// assert_eq!(unmask("🆓 ❶ s❌x", &emoji), "free 1 sxx");
+    /// assert_eq!(unmask("🇫 🇷 🇪 🇪", &emoji), "free");
+    ///
+    /// // Flags stay flags, however many stand side by side.
+    /// assert_eq!(unmask("🇺🇸🇬🇧", &Options::new()), "usgb");
+    /// assert_eq!(unmask("🇺🇸🇬🇧", &emoji), "🇺🇸🇬🇧");
+    /// ```
+    #[must_use]
+    pub const fn emoji_letters(mut self, emoji_letters: bool) -> Self {
+        self.emoji_letters = emoji_letters;
+        self
+    }
+
+    /// Set [`leet_in_context`](Self::leet_in_context): read leetspeak only
+    /// where the context shows it.
+    ///
+    /// ```
+    /// use targa_unmask::{unmask, Options};
+    ///
+    /// let msg = "fr33 b1tc0in, covid19 v1.2.3 at 5pm for $100";
+    /// assert_eq!(
+    ///     unmask(msg, &Options::new().leet(true)),
+    ///     "free bitcoin, covidig vi.2.3 at spm for $100",
+    /// );
+    /// assert_eq!(
+    ///     unmask(msg, &Options::new().leet_in_context(true)),
+    ///     "free bitcoin, covid19 v1.2.3 at 5pm for $100",
+    /// );
+    /// ```
+    #[must_use]
+    pub const fn leet_in_context(mut self, leet_in_context: bool) -> Self {
+        self.leet_in_context = leet_in_context;
+        self
+    }
+
+    /// Set [`strike_through`](Self::strike_through): drop a strike-through
+    /// in every script.
+    ///
+    /// ```
+    /// use targa_unmask::{unmask, Options};
+    ///
+    /// let struck = "б\u{336}о\u{336}н\u{336}у\u{336}с\u{336}";
+    /// assert_eq!(unmask(struck, &Options::new()), struck);
+    /// assert_eq!(unmask(struck, &Options::new().strike_through(true)), "бонус");
+    /// ```
+    #[must_use]
+    pub const fn strike_through(mut self, strike_through: bool) -> Self {
+        self.strike_through = strike_through;
+        self
+    }
+
+    /// Whether only the original switches are in use, so the original steps
+    /// give the answer.
+    const fn is_original(&self) -> bool {
+        !(self.split_letters
+            || self.tags
+            || self.emoji_letters
+            || self.leet_in_context
+            || self.strike_through)
     }
 }
 
@@ -241,7 +481,124 @@ impl fmt::Display for Trick {
 /// ```
 #[must_use]
 pub fn unmask(text: &str, options: &Options) -> String {
-    steps::collapse_spaces(&unmask_chars(text, options))
+    if options.is_original() {
+        steps::collapse_spaces(&unmask_chars(text, options))
+    } else {
+        unmask_mapped(text, options).text
+    }
+}
+
+/// [`unmask`], with a map from the unmasked text back to the original.
+///
+/// [`Unmasked::text`] is exactly what `unmask` returns for the same text and
+/// options, and [`Unmasked::original_span`] turns a byte range of it into the
+/// byte range of `text` it came from. Other tools can then search the
+/// unmasked text and still report positions in what the person wrote.
+///
+/// ```
+/// use targa_unmask::{unmask, unmask_mapped, Options};
+///
+/// let original = "DM me: b\u{200B}і\u{200B}t c o i n  ɢɪᴠᴇᴀᴡᴀʏ";
+/// let options = Options::default();
+/// let unmasked = unmask_mapped(original, &options);
+/// assert_eq!(unmasked.text, "dm me: bit coin giveaway");
+/// assert_eq!(unmasked.text, unmask(original, &options));
+///
+/// let at = unmasked.text.find("giveaway").unwrap();
+/// let span = unmasked.original_span(at..at + "giveaway".len());
+/// assert_eq!(span.slice(original), Some("ɢɪᴠᴇᴀᴡᴀʏ"));
+/// ```
+///
+/// Takes time linear in the length of the text (sorting aside: a run of `n`
+/// combining marks on one letter is sorted in `n log n`) and never panics.
+#[must_use]
+pub fn unmask_mapped(text: &str, options: &Options) -> Unmasked {
+    Unmasked::new(&mapped::trace(text, options).cells)
+}
+
+/// Every disguised word in `text`: what it reads as, where it is, how sure
+/// the tool is and why.
+///
+/// The same as [`findings_with`] and [`Options::thorough`]. Each [`Finding`]
+/// has:
+///
+/// - `kind`: always [`Kind::Disguise`];
+/// - `label`: the trick, as [`Trick::as_str`] names it (`"invisible"`,
+///   `"styled"`, `"spaced"`, `"mixed_script"`, `"leet"`), or `"tags"` for
+///   text hidden in Unicode tag characters. When a word uses several tricks,
+///   the label is the one the tool is surest of;
+/// - `value`: the plain word, as it stands in the unmasked text (empty for
+///   invisible characters that stand between words);
+/// - `span`: the bytes of `text` the word takes up, separators and invisible
+///   characters included;
+/// - `confidence`: [`Confidence::High`] when honest text almost never looks
+///   like this, [`Confidence::Low`] when it often does;
+/// - `reasons`: one for each trick in the word, with a stable `code` and a
+///   sentence that names the characters.
+///
+/// Findings come in the order of their position in `text`.
+///
+/// ```
+/// use targa_unmask::{findings, Confidence, Kind};
+///
+/// let text = "Сlaim your f-r-e-e b1tc01n5";
+/// let found = findings(text);
+/// let brief: Vec<_> = found
+///     .iter()
+///     .map(|f| (f.label.as_str(), f.value.as_str(), f.confidence))
+///     .collect();
+/// assert_eq!(
+///     brief,
+///     [
+///         ("mixed_script", "claim", Confidence::High),
+///         ("spaced", "free", Confidence::Medium),
+///         ("leet", "bitcoins", Confidence::Low),
+///     ],
+/// );
+///
+/// let first = &found[0];
+/// assert_eq!(first.kind, Kind::Disguise);
+/// assert_eq!(first.span.unwrap().slice(text), Some("Сlaim"));
+/// assert_eq!(first.reasons[0].code, "mixed_scripts");
+/// assert_eq!(first.reasons[0].detail, "Cyrillic С (U+0421) inside a Latin word");
+///
+/// // Ordinary writing gives nothing above Low: accents, a flag, a Persian
+/// // joiner, initials, a version, a price.
+/// let ordinary = "Café 🇺🇸 می\u{200C}خواهم J. R. R. Tolkien v1.2.3 $5 covid19";
+/// assert!(findings(ordinary).is_empty());
+/// ```
+///
+/// Takes time linear in the length of the text, sorting aside, and never
+/// panics.
+#[must_use]
+pub fn findings(text: &str) -> Vec<Finding> {
+    findings_with(text, &Options::thorough())
+}
+
+/// [`findings`] for your own [`Options`]: what [`unmask`] undoes with these
+/// options, word by word.
+///
+/// Each finding's `value` is the word as it stands in
+/// `unmask(text, options)`. A trick the options leave alone is not reported:
+/// with the default options that is leetspeak, and letters are joined by the
+/// original rule (reported with [`Confidence::Low`] where it joins what is
+/// most likely a list or an abbreviation).
+///
+/// ```
+/// use targa_unmask::{findings_with, Confidence, Options};
+///
+/// let found = findings_with("a b c and fr33", &Options::default());
+/// assert_eq!(found.len(), 1);
+/// assert_eq!((found[0].label.as_str(), found[0].value.as_str()), ("spaced", "abc"));
+/// assert_eq!(found[0].confidence, Confidence::Low);
+///
+/// let found = findings_with("a b c and fr33", &Options::thorough().lower(false));
+/// assert_eq!(found.len(), 1);
+/// assert_eq!((found[0].label.as_str(), found[0].value.as_str()), ("leet", "free"));
+/// ```
+#[must_use]
+pub fn findings_with(text: &str, options: &Options) -> Vec<Finding> {
+    findings::findings(text, options)
 }
 
 fn unmask_chars(text: &str, options: &Options) -> Vec<char> {
@@ -392,6 +749,30 @@ mod tests {
             .map(|n| n.as_str().unwrap())
             .collect();
         assert_eq!(lookalike, expected);
+
+        // The scripts that `findings` knows by number.
+        use crate::findings as f;
+        for (number, name) in [
+            (f::GREEK, "Greek"),
+            (f::CYRILLIC, "Cyrillic"),
+            (f::ARMENIAN, "Armenian"),
+            (f::HEBREW, "Hebrew"),
+            (f::THAI, "Thai"),
+            (f::LAO, "Lao"),
+            (f::TIBETAN, "Tibetan"),
+            (f::MYANMAR, "Myanmar"),
+            (f::GEORGIAN, "Georgian"),
+            (f::HANGUL, "Hangul"),
+            (f::CHEROKEE, "Cherokee"),
+            (f::KHMER, "Khmer"),
+            (f::HIRAGANA, "Hiragana"),
+            (f::KATAKANA, "Katakana"),
+            (f::BOPOMOFO, "Bopomofo"),
+            (f::HAN, "Han"),
+            (f::LISU, "Lisu"),
+        ] {
+            assert_eq!(names[usize::from(number)], name);
+        }
     }
 
     #[test]

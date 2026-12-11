@@ -26,14 +26,14 @@ impl Found {
 
 // --- step 1: invisible characters -------------------------------------------
 
-const ZWNJ: char = '\u{200C}';
-const ZWJ: char = '\u{200D}';
+pub(crate) const ZWNJ: char = '\u{200C}';
+pub(crate) const ZWJ: char = '\u{200D}';
 /// Renders as blank space without being whitespace.
-const BRAILLE_BLANK: char = '\u{2800}';
+pub(crate) const BRAILLE_BLANK: char = '\u{2800}';
 
 /// A ZWNJ/ZWJ that ordinary writing or an emoji sequence puts there. `prev` is
 /// the character before it, skipping combining marks and ignorables.
-fn legitimate_joiner(joiner: char, prev: Option<char>, next: Option<char>) -> bool {
+pub(crate) fn legitimate_joiner(joiner: char, prev: Option<char>, next: Option<char>) -> bool {
     let Some(prev) = prev else {
         return false;
     };
@@ -85,9 +85,9 @@ const ENCLOSED: [(u32, u32, u8); 4] = [
     (0x1F170, 0x1F189, b'A'), // negative squared A-Z
 ];
 /// Regional indicator symbols A-Z, used for flags.
-const REGIONAL: (u32, u32) = (0x1F1E6, 0x1F1FF);
+pub(crate) const REGIONAL: (u32, u32) = (0x1F1E6, 0x1F1FF);
 
-fn enclosed(c: char) -> Option<char> {
+pub(crate) fn enclosed(c: char) -> Option<char> {
     let cp = c as u32;
     ENCLOSED
         .iter()
@@ -95,7 +95,7 @@ fn enclosed(c: char) -> Option<char> {
         .map(|&(lo, _, first)| char::from(first + (cp - lo) as u8))
 }
 
-fn is_regional(c: char) -> bool {
+pub(crate) fn is_regional(c: char) -> bool {
     (REGIONAL.0..=REGIONAL.1).contains(&(c as u32))
 }
 
@@ -217,7 +217,7 @@ fn strip_accents(text: &str, want_text: bool) -> (Option<String>, bool) {
 
 // --- step 3: spaced-out letters -----------------------------------------------
 
-fn is_separator(c: char) -> bool {
+pub(crate) fn is_separator(c: char) -> bool {
     matches!(
         c,
         ' ' | '.' | '-' | '_' | '*' | '·' | '•' | '|' | '/' | '\\' | '~' | '+'
@@ -253,7 +253,7 @@ fn join_spaced(text: &[char]) -> (Vec<char>, bool) {
 
 /// The spaced-out run that starts at `i`, if one does: where it ends and the
 /// distance from one of its letters to the next.
-fn spaced_run(text: &[char], i: usize) -> Option<(usize, usize)> {
+pub(crate) fn spaced_run(text: &[char], i: usize) -> Option<(usize, usize)> {
     let alnum_at = |k: usize| text.get(k).is_some_and(|&c| is_alnum(c));
     if !alnum_at(i) || (i > 0 && alnum_at(i - 1)) {
         return None;
@@ -288,7 +288,7 @@ fn spaced_run(text: &[char], i: usize) -> Option<(usize, usize)> {
 // --- step 4: mixed alphabets inside one word ----------------------------------
 
 /// Fold the odd letters of a word that mixes look-alike alphabets into its main one.
-fn fold_word(word: &[char], out: &mut Vec<char>) -> bool {
+pub(crate) fn fold_word(word: &[char], out: &mut Vec<char>) -> bool {
     let mut counts = [0usize; LOOKALIKE.len()];
     let alphabet = |c: char| lookalike_index(script(c)).filter(|_| is_alpha(c));
     for &c in word {
@@ -346,7 +346,7 @@ fn fold_mixed(text: &[char]) -> (Vec<char>, bool) {
 
 // --- step 5: leetspeak ---------------------------------------------------------
 
-fn leet_letter(c: char) -> Option<char> {
+pub(crate) fn leet_letter(c: char) -> Option<char> {
     Some(match c {
         '0' => 'o',
         '1' => 'i',
@@ -366,11 +366,11 @@ fn leet_letter(c: char) -> Option<char> {
 }
 
 /// Punctuation too, so only read as a letter inside a word.
-fn is_leet_symbol(c: char) -> bool {
+pub(crate) fn is_leet_symbol(c: char) -> bool {
     matches!(c, '@' | '$' | '!' | '|')
 }
 
-fn is_leet_token_char(c: char) -> bool {
+pub(crate) fn is_leet_token_char(c: char) -> bool {
     is_alnum(c) || is_leet_symbol(c) || c == '€'
 }
 

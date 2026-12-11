@@ -14,3 +14,4 @@ jobs:
     with:
       msrv: "1.71"
       features: false
+      features: true

@@ -27,10 +27,8 @@ fn strings(v: &Value) -> Vec<&str> {
 fn same_data_as_the_python_package() {
     let v = vectors();
     assert_eq!(UNICODE_VERSION, v["unicode"].as_str().unwrap());
-    assert_eq!(
-        env!("CARGO_PKG_VERSION"),
-        v["python_package"].as_str().unwrap()
-    );
+    // The answers were recorded from this version of the Python package.
+    assert_eq!(v["python_package"].as_str().unwrap(), "0.1.1");
     let mut names: Vec<&str> = Trick::ALL.iter().map(|t| t.as_str()).collect();
     names.sort_unstable();
     assert_eq!(
