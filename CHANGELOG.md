@@ -7,6 +7,16 @@ followed the Python package `targa-unmask` this crate is ported from.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
+### Changed
+
+- Test corpora now use fictional or unassigned phone ranges, example domains,
+  sample mailboxes and demo handles, so no test entry can point at a real
+  person or account. Their shared home is
+  [targa-testdata](https://github.com/targaxyz/targa-testdata). No change to
+  the library.
+
 ## [0.2.0] - 2026-12-11
 
 `unmask`, `contains` and `tricks` give the same answers as in 0.1.1; the
@@ -66,6 +76,7 @@ recorded answers in `tests/vectors.json` still pass unchanged.
 - Linear time on any input and no panics: hand-written scanners instead of
   regular expressions, a test with pathological inputs and a fuzz target.
 
-[Unreleased]: https://github.com/targaxyz/targa-unmask-rs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/targaxyz/targa-unmask-rs/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/targaxyz/targa-unmask-rs/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/targaxyz/targa-unmask-rs/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/targaxyz/targa-unmask-rs/releases/tag/v0.1.1

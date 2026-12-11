@@ -1,6 +1,6 @@
 [package]
 name = "targa-unmask"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.71"
 description = "Undo the text tricks that hide words from spam filters: zero-width characters, spaced-out letters, fullwidth and emoji letters, mixed alphabets, leetspeak."
