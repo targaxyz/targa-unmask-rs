@@ -13,5 +13,4 @@ jobs:
     uses: targaxyz/.github/.github/workflows/rust-ci.yml@main
     with:
       msrv: "1.71"
-      features: false
       features: true
