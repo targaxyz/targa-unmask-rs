@@ -418,3 +418,8 @@ mod tests {
         assert_eq!(latin_letter('\u{430}'), Some('a')); // Cyrillic "а"
     }
 }
+
+/// The examples in the README, run as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
