@@ -225,7 +225,7 @@ JSON, so other ports of the package can replay them.
   **76.9%** at `Medium` or `High`. The corpus keeps the forms that are
   missed (see [Limits](#limits)); the test guards against the rates falling.
 
-`scripts/make_corpora.py` writes both files.
+`scripts/make_corpora.py` writes both files. The corpora are kept in [targa-testdata](https://github.com/targaxyz/targa-testdata), which holds the same files for every port of the tools; `tests/` carries a byte-for-byte copy.
 
 ## Wider coverage
 
